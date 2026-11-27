@@ -1,14 +1,21 @@
 import "./streamline-card-editor";
+import {
+  collectTemplates,
+  getDashboardTemplates,
+  isDashboardSettled,
+  loadDashboardTemplates,
+} from "./dashboardTemplates";
 import { getIsTemplateLoaded, getRemoteTemplates, loadRemoteTemplates } from "./templateLoader";
 import { getLovelace, getLovelaceCast } from "./getLovelace-helper";
 import deepEqual from "./deepEqual-helper";
+import defineTemplateCard from "./streamline-template-card";
 import evaluateConfig from "./evaluateConfig-helper";
 import exampleTile from "./templates/exampleTile";
 import fireEvent from "./fireEvent-helper";
 import { version } from "../package.json";
 
-const thrower = (text) => {
-  if (getIsTemplateLoaded() === true) {
+const thrower = (text, isReady = getIsTemplateLoaded() === true) => {
+  if (isReady) {
     throw new Error(text);
   }
 };
@@ -26,6 +33,7 @@ const thrower = (text) => {
     _shadow;
     _inlineTemplates = {};
     _templates = {};
+    _templatesDashboard = undefined;
     _hasJavascriptTemplate = false;
     _pendingUpdates = new Set();
     _updateScheduled = false;
@@ -163,17 +171,35 @@ const thrower = (text) => {
       this.queueUpdate("hass");
     }
 
+    /**
+     * Templates can only be reported as missing once their source has answered:
+     * the dashboard named by `streamline_templates_dashboard`, else the YAML file.
+     */
+    areTemplatesReady() {
+      if (this._templatesDashboard) {
+        return isDashboardSettled(this._templatesDashboard);
+      }
+
+      return getIsTemplateLoaded() === true;
+    }
+
     prepareTemplates() {
       this.initTemplates();
 
+      const onLoaded = () => {
+        this.initTemplates();
+        this.initCard();
+        fireEvent(this.parentNode, "card-updated", { value: true });
+      };
+
       if (this._templateConfig !== undefined) {
         this.initCard();
+      } else if (this._templatesDashboard) {
+        if (isDashboardSettled(this._templatesDashboard) === false) {
+          loadDashboardTemplates(this._templatesDashboard).then(onLoaded);
+        }
       } else if (getIsTemplateLoaded() !== true) {
-        loadRemoteTemplates().then(() => {
-          this.initTemplates();
-          this.initCard();
-          fireEvent(this.parentNode, "card-updated", { value: true });
-        });
+        loadRemoteTemplates().then(onLoaded);
       }
     }
 
@@ -219,7 +245,7 @@ const thrower = (text) => {
 
       this.parseConfig();
       if (this._config.type === undefined) {
-        thrower("[Streamline Card] You need to define a type");
+        thrower("[Streamline Card] You need to define a type", this.areTemplatesReady());
       }
       this.createCard();
       this._shadow.appendChild(this._card);
@@ -229,28 +255,45 @@ const thrower = (text) => {
 
     initTemplates() {
       const lovelace = getLovelace() || getLovelaceCast();
+      const dashboard = lovelace.config.streamline_templates_dashboard;
 
-      this._inlineTemplates = lovelace.config.streamline_templates ?? {};
+      this._templatesDashboard =
+        typeof dashboard === "string" && dashboard !== "" ? dashboard : undefined;
+      this._inlineTemplates = collectTemplates(lovelace.config);
       this._templates = {
         ...exampleTile,
         ...getRemoteTemplates(),
+        ...(this._templatesDashboard ? getDashboardTemplates(this._templatesDashboard) : {}),
         ...this._inlineTemplates,
       };
 
       this._templateConfig = this._templates[this._originalConfig.template];
 
+      return this.validateTemplate();
+    }
+
+    validateTemplate() {
+      const isReady = this.areTemplatesReady();
+
       if (!this._templateConfig) {
         return thrower(
           `The template "${this._originalConfig.template}" doesn't exist in streamline_templates`,
+          isReady,
         );
       }
 
       const { badge, card, element } = this._templateConfig;
       const definedCount = [badge, card, element].filter(Boolean).length;
       if (definedCount === 0) {
-        return thrower("You should define either a card, an element or a badge in the template");
+        return thrower(
+          "You should define either a card, an element or a badge in the template",
+          isReady,
+        );
       } else if (definedCount > 1) {
-        return thrower("You can only define one of card, element or badge in the template");
+        return thrower(
+          "You can only define one of card, element or badge in the template",
+          isReady,
+        );
       }
 
       this._hasJavascriptTemplate = JSON.stringify(this._templateConfig ?? "").includes(
@@ -305,12 +348,20 @@ const thrower = (text) => {
 
   customElements.define("streamline-card", StreamlineCard);
 
+  defineTemplateCard(StreamlineCard);
+
   window.customCards ||= [];
   window.customCards.push({
     description: "A config simplifier.",
     name: "Streamline Card",
     preview: false,
     type: "streamline-card",
+  });
+  window.customCards.push({
+    description: "Declares a streamline template as a card, with a live preview.",
+    name: "Streamline Template Card",
+    preview: false,
+    type: "streamline-template-card",
   });
 
   // eslint-disable-next-line no-console

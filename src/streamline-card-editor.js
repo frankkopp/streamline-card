@@ -1,3 +1,8 @@
+import {
+  collectTemplates,
+  getDashboardTemplates,
+  loadDashboardTemplates,
+} from "./dashboardTemplates";
 import { getLovelace, getLovelaceCast } from "./getLovelace-helper";
 import { getRemoteTemplates, loadRemoteTemplates } from "./templateLoader";
 import deepEqual from "./deepEqual-helper";
@@ -16,25 +21,7 @@ export class StreamlineCardEditor extends HTMLElement {
     this._card = card;
     this._shadow = this.shadowRoot || this.attachShadow({ mode: "open" });
 
-    const lovelace = getLovelace() || getLovelaceCast();
-    const streamlineTemplates = lovelace?.config?.streamline_templates ?? {};
-
-    const remoteTemplateLoader = loadRemoteTemplates();
-    if (remoteTemplateLoader instanceof Promise) {
-      remoteTemplateLoader.then(() => {
-        this._templates = {
-          ...exampleTile,
-          ...getRemoteTemplates(),
-          ...streamlineTemplates,
-        };
-      });
-    } else {
-      this._templates = {
-        ...exampleTile,
-        ...getRemoteTemplates(),
-        ...streamlineTemplates,
-      };
-    }
+    this.loadTemplates();
 
     if (this._templates === null) {
       throw new Error(
@@ -49,6 +36,41 @@ export class StreamlineCardEditor extends HTMLElement {
     };
 
     this.initialize();
+  }
+
+  loadTemplates() {
+    const lovelace = getLovelace() || getLovelaceCast();
+    const streamlineTemplates = collectTemplates(lovelace?.config);
+    const templatesDashboard = lovelace?.config?.streamline_templates_dashboard;
+
+    const setTemplates = () => {
+      this._templates = {
+        ...exampleTile,
+        ...getRemoteTemplates(),
+        ...(templatesDashboard ? getDashboardTemplates(templatesDashboard) : {}),
+        ...streamlineTemplates,
+      };
+    };
+
+    if (templatesDashboard) {
+      // Templates come from another dashboard: the YAML file is not requested
+      setTemplates();
+      loadDashboardTemplates(templatesDashboard).then(() => {
+        setTemplates();
+        if (this._hass) {
+          this.render();
+        }
+      });
+
+      return;
+    }
+
+    const remoteTemplateLoader = loadRemoteTemplates();
+    if (remoteTemplateLoader instanceof Promise) {
+      remoteTemplateLoader.then(setTemplates);
+    } else {
+      setTemplates();
+    }
   }
 
   get hass() {

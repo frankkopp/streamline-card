@@ -192,6 +192,9 @@ If the file is not found in the first location, the card will try the next, and 
 - Only one file is needed; the card will use the first one it finds.
 - This makes it easy to provide or override templates without modifying the card code.
 
+> [!CAUTION]
+> Home Assistant serves everything under `/config/www` **without a login** (`/local/...`, and `/hacsfiles/...` for the community folder). A `streamline_templates.yaml` file in one of these folders can be downloaded by anyone who can reach your instance, for example through a remote access URL, and its path is fixed and documented here. Do not put entity ids, room names or anything else you consider internal into this file. Templates kept in a dashboard (Method 2 and Method 3) are only served to logged-in users.
+
 </details>
 
 <details>
@@ -218,6 +221,51 @@ streamline_templates:
       icon: "[[light_icon]]"
       entity: "[[light_entity]]"
 ```
+
+</details>
+
+<details>
+  <summary><strong>Method 3: A Templates Dashboard (Shared, Login-Protected, with Preview)</strong></summary>
+
+Keep your templates in one dashboard and use them from all the others. Dashboard configurations are only served to logged-in users, and nothing has to be stored under `/config/www`.
+
+1. **Create the templates dashboard:**
+   Add a dashboard, for example with the URL `streamline-templates`. It does not have to be shown in the sidebar.
+
+2. **Add one template card per template:**
+   On that dashboard, add a `custom:streamline-template-card`. It takes the template name plus the usual template keys (`default` and one of `card`, `element`, `badge`):
+
+```yaml
+type: custom:streamline-template-card
+name: my_light_template
+default:
+  - light_icon: mdi:ceiling-light
+  - room_name: Kitchen
+  - light_entity: light.kitchen
+card:
+  type: custom:bubble-card
+  card_type: button
+  name: "[[room_name]] Light"
+  icon: "[[light_icon]]"
+  entity: "[[light_entity]]"
+```
+
+   The card renders the template with its `default` variables, so the Home Assistant card editor shows a live preview while you edit the template. Variables that have no default can be given for the preview only with `preview_variables`.
+
+3. **Point your other dashboards at it:**
+   In the raw configuration editor of each dashboard that uses the templates, add at the top:
+
+```yaml
+streamline_templates_dashboard: streamline-templates
+```
+
+Notes:
+
+- The templates are loaded over Home Assistant's authenticated websocket connection. When the templates dashboard is saved, open dashboards pick up the change without a reload.
+- A `streamline_templates` block at the top of the templates dashboard is read as well.
+- When `streamline_templates_dashboard` is set, the `streamline_templates.yaml` file is not requested for that dashboard.
+- Template cards also work on the dashboard that uses them: a template card anywhere on a dashboard declares a template for that dashboard.
+- Order of precedence, lowest to highest: the YAML file, the templates dashboard, the current dashboard.
 
 </details>
 
