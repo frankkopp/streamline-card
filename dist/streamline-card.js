@@ -1,3 +1,170 @@
+// src/deepEqual-helper.js
+var compareArraysDeep = (arr1, arr2, compareFn) => {
+	if (arr1.length !== arr2.length) return false;
+	for (let index = 0; index < arr1.length; index += 1) if (compareFn(arr1[index], arr2[index]) === false) return false;
+	return true;
+};
+var compareObjectsDeep = (obj1, obj2, compareFn) => {
+	const keys1 = Object.keys(obj1);
+	const keys2 = Object.keys(obj2);
+	if (keys1.length !== keys2.length) return false;
+	if (keys1.length === 0) return true;
+	for (let index = 0; index < keys1.length; index += 1) {
+		const key = keys1[index];
+		if (Object.hasOwn(obj2, key) === false || compareFn(obj1[key], obj2[key]) === false) return false;
+	}
+	return true;
+};
+var isSpecialType = (obj) => obj instanceof Date || obj instanceof RegExp || obj instanceof Set || obj instanceof Map;
+var compareDates = (date1, date2) => date1.getTime() === date2.getTime();
+var compareRegExps = (regex1, regex2) => regex1.source === regex2.source && regex1.flags === regex2.flags;
+var compareSets = (set1, set2) => {
+	if (set1.size !== set2.size) return false;
+	for (const item of set1) if (set2.has(item) === false) return false;
+	return true;
+};
+var compareMaps = (map1, map2, compareFn) => {
+	if (map1.size !== map2.size) return false;
+	for (const [key, value] of map1) if (map2.has(key) === false || compareFn(map2.get(key), value) === false) return false;
+	return true;
+};
+var compareSpecialTypes = (obj1, obj2, compareFn) => {
+	const isSpecial1 = isSpecialType(obj1);
+	if (isSpecial1 !== isSpecialType(obj2)) return false;
+	if (isSpecial1 === false) return null;
+	if (obj1 instanceof Date && obj2 instanceof Date) return compareDates(obj1, obj2);
+	if (obj1 instanceof RegExp && obj2 instanceof RegExp) return compareRegExps(obj1, obj2);
+	if (obj1 instanceof Set && obj2 instanceof Set) return compareSets(obj1, obj2);
+	if (obj1 instanceof Map && obj2 instanceof Map) return compareMaps(obj1, obj2, compareFn);
+	return false;
+};
+var deepEqual = (obj1, obj2) => {
+	if (obj1 === obj2) return true;
+	if (obj1 === null || obj1 === void 0 || obj2 === null || obj2 === void 0) return false;
+	const type1 = typeof obj1;
+	if (type1 !== typeof obj2) return false;
+	if (type1 !== "object") return obj1 === obj2;
+	const specialResult = compareSpecialTypes(obj1, obj2, deepEqual);
+	if (specialResult !== null) return specialResult;
+	const isArray1 = Array.isArray(obj1);
+	if (isArray1 !== Array.isArray(obj2)) return false;
+	return isArray1 ? compareArraysDeep(obj1, obj2, deepEqual) : compareObjectsDeep(obj1, obj2, deepEqual);
+};
+var TEMPLATES_UPDATED_EVENT = "streamline-templates-updated";
+var HASS_WAIT_STEP_MS = 100;
+var HASS_WAIT_MAX_MS = 5e3;
+var collectedCache = /* @__PURE__ */ new WeakMap();
+var sources = /* @__PURE__ */ new Map();
+var templateFromCard = (cardConfig) => {
+	const template = {};
+	[
+		"default",
+		"card",
+		"element",
+		"badge"
+	].forEach((key) => {
+		if (cardConfig[key] !== void 0) template[key] = cardConfig[key];
+	});
+	return template;
+};
+var visit$2 = (node, templates) => {
+	if (Array.isArray(node)) {
+		node.forEach((item) => visit$2(item, templates));
+		return;
+	}
+	if (node === null || typeof node !== "object") return;
+	if (node.type === "custom:streamline-template-card") {
+		if (typeof node.name === "string" && node.name !== "") templates[node.name] = templateFromCard(node);
+		return;
+	}
+	Object.values(node).forEach((value) => visit$2(value, templates));
+};
+/**
+* All templates a dashboard config declares. Template cards win over an entry
+* of the same name in the `streamline_templates` block.
+*/
+var collectTemplates = (config) => {
+	if (config === null || typeof config !== "object") return {};
+	if (collectedCache.has(config) === false) {
+		const templates = { ...config.streamline_templates };
+		visit$2(config.views, templates);
+		collectedCache.set(config, templates);
+	}
+	return collectedCache.get(config);
+};
+var findHass = () => document.querySelector("home-assistant")?.hass ?? document.querySelector("hc-main")?.hass;
+var waitForHass = async () => {
+	let waited = 0;
+	let hass = findHass();
+	while (typeof hass?.callWS !== "function" && waited < HASS_WAIT_MAX_MS) {
+		await new Promise((resolve) => {
+			setTimeout(resolve, HASS_WAIT_STEP_MS);
+		});
+		waited += HASS_WAIT_STEP_MS;
+		hass = findHass();
+	}
+	if (typeof hass?.callWS !== "function") throw new Error("no Home Assistant connection");
+	return hass;
+};
+var fetchDashboardTemplates = async (urlPath) => {
+	return collectTemplates(await (await waitForHass()).callWS({
+		type: "lovelace/config",
+		url_path: urlPath
+	}));
+};
+var warn$1 = (urlPath, error) => {
+	console.warn(`[streamline-card] Could not load templates from dashboard "${urlPath}": ${error?.message ?? error}`);
+};
+var refresh = async (urlPath, source) => {
+	try {
+		const templates = await fetchDashboardTemplates(urlPath);
+		if (deepEqual(source.templates, templates) === false) {
+			source.templates = templates;
+			window.dispatchEvent(new CustomEvent(TEMPLATES_UPDATED_EVENT, { detail: { urlPath } }));
+		}
+	} catch (error) {
+		warn$1(urlPath, error);
+	}
+};
+var subscribe = async (urlPath, source) => {
+	try {
+		const hass = findHass();
+		if (typeof hass?.connection?.subscribeEvents !== "function") return;
+		source.unsubscribe = await hass.connection.subscribeEvents((event) => {
+			if (event?.data?.url_path === urlPath) refresh(urlPath, source);
+		}, "lovelace_updated");
+	} catch (error) {
+		warn$1(urlPath, error);
+	}
+};
+var getDashboardTemplates = (urlPath) => sources.get(urlPath)?.templates ?? {};
+var isDashboardSettled = (urlPath) => sources.get(urlPath)?.settled === true;
+/**
+* Load the templates of another dashboard once, then keep them current: the
+* returned promise always resolves, a dashboard that cannot be read gives no
+* templates and a console warning.
+*/
+var loadDashboardTemplates = (urlPath) => {
+	let source = sources.get(urlPath);
+	if (source === void 0) {
+		source = {
+			promise: null,
+			settled: false,
+			templates: {},
+			unsubscribe: null
+		};
+		sources.set(urlPath, source);
+		const current = source;
+		current.promise = fetchDashboardTemplates(urlPath).then((templates) => {
+			current.templates = templates;
+		}).catch((error) => warn$1(urlPath, error)).then(() => {
+			current.settled = true;
+			subscribe(urlPath, current);
+			return true;
+		});
+	}
+	return source.promise;
+};
 // src/getLovelace-helper.js
 var lovelaceCache = {
 	path: null,
@@ -75,58 +242,6 @@ var getLovelace = () => {
 		ref: ll
 	};
 	return ll;
-};
-// src/deepEqual-helper.js
-var compareArraysDeep = (arr1, arr2, compareFn) => {
-	if (arr1.length !== arr2.length) return false;
-	for (let index = 0; index < arr1.length; index += 1) if (compareFn(arr1[index], arr2[index]) === false) return false;
-	return true;
-};
-var compareObjectsDeep = (obj1, obj2, compareFn) => {
-	const keys1 = Object.keys(obj1);
-	const keys2 = Object.keys(obj2);
-	if (keys1.length !== keys2.length) return false;
-	if (keys1.length === 0) return true;
-	for (let index = 0; index < keys1.length; index += 1) {
-		const key = keys1[index];
-		if (Object.hasOwn(obj2, key) === false || compareFn(obj1[key], obj2[key]) === false) return false;
-	}
-	return true;
-};
-var isSpecialType = (obj) => obj instanceof Date || obj instanceof RegExp || obj instanceof Set || obj instanceof Map;
-var compareDates = (date1, date2) => date1.getTime() === date2.getTime();
-var compareRegExps = (regex1, regex2) => regex1.source === regex2.source && regex1.flags === regex2.flags;
-var compareSets = (set1, set2) => {
-	if (set1.size !== set2.size) return false;
-	for (const item of set1) if (set2.has(item) === false) return false;
-	return true;
-};
-var compareMaps = (map1, map2, compareFn) => {
-	if (map1.size !== map2.size) return false;
-	for (const [key, value] of map1) if (map2.has(key) === false || compareFn(map2.get(key), value) === false) return false;
-	return true;
-};
-var compareSpecialTypes = (obj1, obj2, compareFn) => {
-	const isSpecial1 = isSpecialType(obj1);
-	if (isSpecial1 !== isSpecialType(obj2)) return false;
-	if (isSpecial1 === false) return null;
-	if (obj1 instanceof Date && obj2 instanceof Date) return compareDates(obj1, obj2);
-	if (obj1 instanceof RegExp && obj2 instanceof RegExp) return compareRegExps(obj1, obj2);
-	if (obj1 instanceof Set && obj2 instanceof Set) return compareSets(obj1, obj2);
-	if (obj1 instanceof Map && obj2 instanceof Map) return compareMaps(obj1, obj2, compareFn);
-	return false;
-};
-var deepEqual = (obj1, obj2) => {
-	if (obj1 === obj2) return true;
-	if (obj1 === null || obj1 === void 0 || obj2 === null || obj2 === void 0) return false;
-	const type1 = typeof obj1;
-	if (type1 !== typeof obj2) return false;
-	if (type1 !== "object") return obj1 === obj2;
-	const specialResult = compareSpecialTypes(obj1, obj2, deepEqual);
-	if (specialResult !== null) return specialResult;
-	const isArray1 = Array.isArray(obj1);
-	if (isArray1 !== Array.isArray(obj2)) return false;
-	return isArray1 ? compareArraysDeep(obj1, obj2, deepEqual) : compareObjectsDeep(obj1, obj2, deepEqual);
 };
 // node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/browser/dist/nodes/identity.js
 var ALIAS = Symbol.for("yaml.alias");
@@ -5886,20 +6001,7 @@ var StreamlineCardEditor = class StreamlineCardEditor extends HTMLElement {
 		super();
 		this._card = card;
 		this._shadow = this.shadowRoot || this.attachShadow({ mode: "open" });
-		const streamlineTemplates = (getLovelace() || getLovelaceCast())?.config?.streamline_templates ?? {};
-		const remoteTemplateLoader = loadRemoteTemplates();
-		if (remoteTemplateLoader instanceof Promise) remoteTemplateLoader.then(() => {
-			this._templates = {
-				...exampleTile_default,
-				...getRemoteTemplates(),
-				...streamlineTemplates
-			};
-		});
-		else this._templates = {
-			...exampleTile_default,
-			...getRemoteTemplates(),
-			...streamlineTemplates
-		};
+		this.loadTemplates();
 		if (this._templates === null) throw new Error("The object streamline_templates doesn't exist in your main lovelace config.");
 		this._config = {
 			template: Object.keys(this._templates)[0],
@@ -5907,6 +6009,30 @@ var StreamlineCardEditor = class StreamlineCardEditor extends HTMLElement {
 			variables: {}
 		};
 		this.initialize();
+	}
+	loadTemplates() {
+		const lovelace = getLovelace() || getLovelaceCast();
+		const streamlineTemplates = collectTemplates(lovelace?.config);
+		const templatesDashboard = lovelace?.config?.streamline_templates_dashboard;
+		const setTemplates = () => {
+			this._templates = {
+				...exampleTile_default,
+				...getRemoteTemplates(),
+				...templatesDashboard ? getDashboardTemplates(templatesDashboard) : {},
+				...streamlineTemplates
+			};
+		};
+		if (templatesDashboard) {
+			setTemplates();
+			loadDashboardTemplates(templatesDashboard).then(() => {
+				setTemplates();
+				if (this._hass) this.render();
+			});
+			return;
+		}
+		const remoteTemplateLoader = loadRemoteTemplates();
+		if (remoteTemplateLoader instanceof Promise) remoteTemplateLoader.then(setTemplates);
+		else setTemplates();
 	}
 	get hass() {
 		return this._hass;
@@ -6074,6 +6200,66 @@ var StreamlineCardEditor = class StreamlineCardEditor extends HTMLElement {
 	}
 };
 if (typeof customElements.get("streamline-card-editor") === "undefined") customElements.define("streamline-card-editor", StreamlineCardEditor);
+// src/streamline-template-card.js
+var stubConfig = () => ({
+	card: {
+		entity: "[[entity]]",
+		type: "tile"
+	},
+	default: [{ entity: "sun.sun" }],
+	name: "my_template"
+});
+var initOwnTemplate = (card) => {
+	card._templatesDashboard = void 0;
+	card._inlineTemplates = {};
+	card._templateConfig = templateFromCard(card._definition);
+	card._templates = { [card._definition.name]: card._templateConfig };
+	return card.validateTemplate();
+};
+var applyDefinition = (card, config) => {
+	if (typeof config.name !== "string" || config.name === "") throw new Error("[Streamline Card] A template card needs a name");
+	card._definition = config;
+	card._originalConfig = {
+		template: config.name,
+		variables: config.preview_variables ?? {}
+	};
+	card.initTemplates();
+	if (card._card === void 0) return card.initCard();
+	const previousType = card._config?.type;
+	if (card.parseConfig() === false) return;
+	if (card._config.type !== previousType) {
+		card._shadow.removeChild(card._card);
+		card._card = void 0;
+		return card.initCard();
+	}
+	return card.queueUpdate("config");
+};
+/**
+* A template declared as a card. Placed on a dashboard it is found by
+* `collectTemplates`, and it renders itself with its default variables (plus
+* `preview_variables`), so the dashboard card editor previews the template
+* while it is edited.
+*/
+function defineTemplateCard(StreamlineCard) {
+	class StreamlineTemplateCard extends StreamlineCard {
+		_definition = void 0;
+		static getConfigElement = void 0;
+		static getStubConfig() {
+			return stubConfig();
+		}
+		areTemplatesReady() {
+			return this._definition !== void 0;
+		}
+		initTemplates() {
+			return initOwnTemplate(this);
+		}
+		setConfig(config) {
+			return applyDefinition(this, config);
+		}
+	}
+	customElements.define("streamline-template-card", StreamlineTemplateCard);
+	return StreamlineTemplateCard;
+}
 // src/evaluateJavascript-helper.js
 var functionCache = /* @__PURE__ */ new Map();
 var createEvaluationContext = (hass, variables) => ({
@@ -6246,10 +6432,10 @@ function evaluateConfig(templateConfig, variables, options) {
 	return config;
 }
 // package.json
-var version = "0.2.2";
+var version = "0.2.2-fk.1";
 // src/streamline-card.js
-var thrower = (text) => {
-	if (getIsTemplateLoaded() === true) throw new Error(text);
+var thrower = (text, isReady = getIsTemplateLoaded() === true) => {
+	if (isReady) throw new Error(text);
 };
 (async function initializeStreamlineCard() {
 	const HELPERS = window.loadCardHelpers ? await window.loadCardHelpers() : void 0;
@@ -6263,6 +6449,7 @@ var thrower = (text) => {
 		_shadow;
 		_inlineTemplates = {};
 		_templates = {};
+		_templatesDashboard = void 0;
 		_hasJavascriptTemplate = false;
 		_pendingUpdates = /* @__PURE__ */ new Set();
 		_updateScheduled = false;
@@ -6349,14 +6536,25 @@ var thrower = (text) => {
 			if (this.parseConfig()) this.queueUpdate("config");
 			this.queueUpdate("hass");
 		}
+		/**
+		* Templates can only be reported as missing once their source has answered:
+		* the dashboard named by `streamline_templates_dashboard`, else the YAML file.
+		*/
+		areTemplatesReady() {
+			if (this._templatesDashboard) return isDashboardSettled(this._templatesDashboard);
+			return getIsTemplateLoaded() === true;
+		}
 		prepareTemplates() {
 			this.initTemplates();
-			if (this._templateConfig !== void 0) this.initCard();
-			else if (getIsTemplateLoaded() !== true) loadRemoteTemplates().then(() => {
+			const onLoaded = () => {
 				this.initTemplates();
 				this.initCard();
 				fireEvent(this.parentNode, "card-updated", { value: true });
-			});
+			};
+			if (this._templateConfig !== void 0) this.initCard();
+			else if (this._templatesDashboard) {
+				if (isDashboardSettled(this._templatesDashboard) === false) loadDashboardTemplates(this._templatesDashboard).then(onLoaded);
+			} else if (getIsTemplateLoaded() !== true) loadRemoteTemplates().then(onLoaded);
 		}
 		parseConfig() {
 			if (this._templateConfig === void 0) return false;
@@ -6378,7 +6576,7 @@ var thrower = (text) => {
 		initCard() {
 			if (this._card !== void 0) return;
 			this.parseConfig();
-			if (this._config.type === void 0) thrower("[Streamline Card] You need to define a type");
+			if (this._config.type === void 0) thrower("[Streamline Card] You need to define a type", this.areTemplatesReady());
 			this.createCard();
 			this._shadow.appendChild(this._card);
 			this.queueUpdate("config");
@@ -6386,22 +6584,29 @@ var thrower = (text) => {
 		}
 		initTemplates() {
 			const lovelace = getLovelace() || getLovelaceCast();
-			this._inlineTemplates = lovelace.config.streamline_templates ?? {};
+			const dashboard = lovelace.config.streamline_templates_dashboard;
+			this._templatesDashboard = typeof dashboard === "string" && dashboard !== "" ? dashboard : void 0;
+			this._inlineTemplates = collectTemplates(lovelace.config);
 			this._templates = {
 				...exampleTile_default,
 				...getRemoteTemplates(),
+				...this._templatesDashboard ? getDashboardTemplates(this._templatesDashboard) : {},
 				...this._inlineTemplates
 			};
 			this._templateConfig = this._templates[this._originalConfig.template];
-			if (!this._templateConfig) return thrower(`The template "${this._originalConfig.template}" doesn't exist in streamline_templates`);
+			return this.validateTemplate();
+		}
+		validateTemplate() {
+			const isReady = this.areTemplatesReady();
+			if (!this._templateConfig) return thrower(`The template "${this._originalConfig.template}" doesn't exist in streamline_templates`, isReady);
 			const { badge, card, element } = this._templateConfig;
 			const definedCount = [
 				badge,
 				card,
 				element
 			].filter(Boolean).length;
-			if (definedCount === 0) return thrower("You should define either a card, an element or a badge in the template");
-			else if (definedCount > 1) return thrower("You can only define one of card, element or badge in the template");
+			if (definedCount === 0) return thrower("You should define either a card, an element or a badge in the template", isReady);
+			else if (definedCount > 1) return thrower("You can only define one of card, element or badge in the template", isReady);
 			this._hasJavascriptTemplate = JSON.stringify(this._templateConfig ?? "").includes("_javascript");
 		}
 		getCardSize() {
@@ -6431,12 +6636,19 @@ var thrower = (text) => {
 		}
 	}
 	customElements.define("streamline-card", StreamlineCard);
+	defineTemplateCard(StreamlineCard);
 	window.customCards ||= [];
 	window.customCards.push({
 		description: "A config simplifier.",
 		name: "Streamline Card",
 		preview: false,
 		type: "streamline-card"
+	});
+	window.customCards.push({
+		description: "Declares a streamline template as a card, with a live preview.",
+		name: "Streamline Template Card",
+		preview: false,
+		type: "streamline-template-card"
 	});
 	console.info(`%c Streamline Card %c ${version}`, "background-color:#c2b280;color:#242424;padding:4px 4px 4px 8px;border-radius:20px 0 0 20px;font-family:sans-serif;", "background-color:#5297ff;color:#242424;padding:4px 8px 4px 4px;border-radius:0 20px 20px 0;font-family:sans-serif;");
 })();
